@@ -64,7 +64,7 @@ those changes, so a mode you choose by hand stays until the next change.
 | Normal | `BatteryMode=quiet` | `UsbCMode=balanced` | `AcMode=balanced` |
 | Game running | `GameModeBattery=` (keep) | `GameModeUsbC=balanced` | `GameModeAc=performance` |
 
-A charger rated below `FullPowerWatts` (150) counts as weak. AwLite reads the rating from the firmware
+AwLite acts on a plug or unplug only after the power source has stayed the same for `PowerSettleSeconds` (15). USB-C chargers often connect and disconnect a few times while negotiating. A charger rated below `FullPowerWatts` (150) counts as weak. AwLite reads the rating from the firmware
 (`PowerInformation` below). It reads the power again 3 s and 10 s after a plug event, because USB-C
 negotiates after you plug in. With `AutoScanGames=true` (default), AwLite discovers your installed game
 library folders (Steam, XboxGames, Epic, GOG, Battle.net, Ubisoft, EA, Riot, plus any extra paths in
@@ -81,7 +81,7 @@ with `DrainBoostOff` it also switches off CPU turbo boost. Turbo boost is the ac
 "processor performance boost mode". AwLite saves the original value in `AwLite.boost` so it can always
 put it back. Changing charger, unplugging or the game ending undoes both. The Alienware 15 DA15260 doesn't support `PowerInformation` (it
 returns `0xFFFFFFFF`), so the charger's rating is unknown there. In that case AwLite treats any charger as
-full power. If the battery drains by at least `DrainMinMilliwatts` for `DrainSeconds` while plugged in,
+full power. If the battery drains by at least `DrainMinMilliwatts` for a total of `DrainSeconds` within the last `DrainWindowSeconds` (300), so short bursts add up, while plugged in,
 AwLite treats that charger as limited until you unplug it.
 
 G-Mode (171) works on the Alienware 15 DA15260 even though the firmware doesn't list it. Set

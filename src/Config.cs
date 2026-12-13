@@ -50,6 +50,10 @@ GKeyEvent=
 # ---- Automatic switching (tray menu: ""Automatic switching"") ----
 AutoSwitch=true
 
+# Seconds the power source must stay unchanged before AwLite acts on a plug/unplug. USB-C chargers
+# often connect and disconnect a few times while negotiating; this rides through that.
+PowerSettleSeconds=15
+
 # Mode per power source. Empty = don't switch for that source.
 #   BatteryMode: unplugged.
 #   UsbCMode:    a charger weaker than FullPowerWatts (e.g. 100 W USB-C).
@@ -71,6 +75,9 @@ DrainGuard=true
 DrainMode=quiet
 DrainBoostOff=true
 DrainSeconds=60
+# DrainSeconds counts total draining time within the last DrainWindowSeconds, so bursty drains
+# (a game peaking above the charger for 30 s at a time) add up.
+DrainWindowSeconds=300
 # Drain below this (mW) is ignored. If the firmware doesn't report the charger's watts (as on the
 # Alienware 15 DA15260), a charger that drains like this is treated as limited (UsbC* modes) until unplugged.
 DrainMinMilliwatts=3000

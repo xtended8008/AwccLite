@@ -251,8 +251,13 @@ u32 input[4], u32 output[4]`, with output starting at byte 20. `output[0]` 0 mea
 ### Windows-side mechanisms
 
 - Power source: `GetSystemPowerStatus`. Drain: `root\WMI BatteryStatus` (`Discharging`, `DischargeRate` mW).
+- Power changes are debounced (`SchedulePowerCheck`, `PowerSettleSeconds`, default 15). *(This machine)*
+  the 100 W USB-C charger flapped connected/battery 4 times in about 36 s after plug-in.
 - Charger rating isn't available on this machine, so a charger is treated as "limited" once the
   battery is seen draining on it (`DrainMinMilliwatts` for `DrainSeconds`), until unplug.
+  *(This machine)* WoW on the 100 W charger drained 40-55 W, and the charger blips (BIOSEvent
+  `070012…`) every few seconds. The drain comes in bursts (25-50 s at 35-48 W, then 0), so the guard
+  counts total draining time (`DrainSeconds`, 60) within a rolling `DrainWindowSeconds` (300).
 - CPU boost: active scheme, AC value of `SUB_PROCESSOR` `PERFBOOSTMODE`, set through `powrprof`.
 - Games: `GameLibrary.DiscoverFolders` auto-scans Steam (`libraryfolders.vdf`), `XboxGames`, Epic
   manifests, GOG, Battle.net, Ubisoft, EA, Riot, plus `GameFolders`, matching running user-session

@@ -64,10 +64,13 @@ namespace AwLite
         List<Awcc.Sensor> _sensors = new List<Awcc.Sensor>();
         readonly System.Windows.Forms.Timer _sensorTimer = new System.Windows.Forms.Timer { Interval = 5000 };
         readonly System.Windows.Forms.Timer _gameTimer = new System.Windows.Forms.Timer { Interval = 5000 };
+        readonly System.Windows.Forms.Timer _powerSettle = new System.Windows.Forms.Timer();
+        string _settleWhy = "";
         PowerKind _power = PowerKind.Unknown;
         int _watts = -1;
         string _game;                                   // running game's process name, or null
-        DateTime _drainSince = DateTime.MinValue;       // when draining on a limited charger started
+        readonly List<DateTime> _drainSamples = new List<DateTime>(); // draining samples in the window
+        bool _lastSampleDraining;
         DateTime _drainClearSince = DateTime.MinValue;  // when draining stopped while drain guard was active
         bool _drainActive;                              // drain guard has stepped power down
         bool _learnedLimited;                           // this charger couldn't keep up: treat as limited until unplugged
@@ -108,6 +111,7 @@ namespace AwLite
             _sensorTimer.Tick += delegate { if (_cfg.GetBool("SensorsInTooltip", true)) { ReadSensors(); UpdateTooltip(); } };
             if (_sensors.Count > 0) _sensorTimer.Start();
 
+            _powerSettle.Tick += delegate { _powerSettle.Stop(); CheckPower(_settleWhy, false); };
             _gameTimer.Tick += delegate { CheckGame(); CheckDrain(); };
             if (CpuBoost.IsLimited && CpuBoost.Restore()) Log.Write("CPU boost restored (left limited by last run)");
             _gameTimer.Start();
@@ -383,6 +387,9 @@ namespace AwLite
 
             bool special = (vkey >= 0x7C && vkey <= 0x87) || vkey == 0xFF; // F13-F24, vendor
             if (!special) return;
+            // VK 0xFF with scan code 0x2A/0x36 is the "fake shift" Windows wraps around some E0 keys
+            // (arrows, Insert, PrtSc...): not a vendor key, and logging it just floods the log.
+            if (vkey == 0xFF && (makeCode == 0x2A || makeCode == 0x36)) return;
 
             bool keyUp = (flags & 1) != 0; // RI_KEY_BREAK
             if (keyUp)
@@ -530,8 +537,7 @@ namespace AwLite
             }
             // Something else happened in firmware (mode switched itself, charger changed): re-read shortly.
             Delay(500, RefreshCurrent);
-            Delay(1500, delegate { CheckPower("firmware event", false); });
-            if (powerEvent) Delay(5000, delegate { CheckPower("firmware power event", false); });
+            SchedulePowerCheck(powerEvent ? "firmware power event" : "firmware event");
         }
 
         void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
@@ -542,13 +548,7 @@ namespace AwLite
             }
             else if (e.Mode == PowerModes.StatusChange)
             {
-                Post(delegate
-                {
-                    // USB-C chargers negotiate their wattage after plug-in: look again a bit later.
-                    CheckPower("power change", false);
-                    Delay(3000, delegate { CheckPower("power change", false); });
-                    Delay(10000, delegate { CheckPower("power change", false); });
-                });
+                Post(delegate { SchedulePowerCheck("power change"); });
             }
         }
 
@@ -576,6 +576,20 @@ namespace AwLite
         // ---------------------------------------------------------------- automatic switching
 
         bool AutoEnabled { get { return _cfg.GetBool("AutoSwitch", true); } }
+
+        /// <summary>
+        /// Debounced power check: every plug/unplug or firmware power event restarts a
+        /// PowerSettleSeconds countdown, and the power source is only acted on once it has been
+        /// quiet that long. USB-C chargers often connect/disconnect several times while negotiating
+        /// (seen: 4 flaps ~3-11 s apart on a 100 W charger), which otherwise flips modes each time.
+        /// </summary>
+        void SchedulePowerCheck(string why)
+        {
+            _settleWhy = why;
+            _powerSettle.Stop();
+            _powerSettle.Interval = Math.Max(1, Math.Min(120, _cfg.GetInt("PowerSettleSeconds", 15))) * 1000;
+            _powerSettle.Start();
+        }
 
         bool CheckPower(string why, bool force)
         {
@@ -608,6 +622,14 @@ namespace AwLite
                 catch (Exception ex) { Log.Write("Game check: " + ex.Message); }
             }
             if (string.Equals(game, _game, StringComparison.OrdinalIgnoreCase)) return;
+            if (game != null && _game != null)
+            {
+                // Still in a game, just a different process now (e.g. Wow -> WowVoiceProxy): no mode
+                // change, and above all don't reset the drain guard's countdown.
+                Log.Write("Game process now: " + game);
+                _game = game;
+                return;
+            }
             _game = game;
             Log.Write(game != null ? "Game detected: " + game : "Game ended");
             ApplyAuto(game != null ? "game: " + game : "game ended", false);
@@ -652,7 +674,7 @@ namespace AwLite
             bool unknownCharger = _power == PowerKind.FullAc && _watts <= 0;
             bool eligible = (_power == PowerKind.LimitedAc || unknownCharger)
                             && AutoEnabled && !_stealth && _cfg.GetBool("DrainGuard", true);
-            if (!eligible) { _drainSince = DateTime.MinValue; _drainClearSince = DateTime.MinValue; return; }
+            if (!eligible) { ResetDrainWindow(); _drainClearSince = DateTime.MinValue; return; }
 
             int mw = BatteryDrain.DischargeMilliwatts();
             int waitSecs = _cfg.GetInt("DrainSeconds", 60);
@@ -670,9 +692,27 @@ namespace AwLite
                 return;
             }
 
-            if (mw < _cfg.GetInt("DrainMinMilliwatts", 3000)) { _drainSince = DateTime.MinValue; return; } // ignore trickle
-            if (_drainSince == DateTime.MinValue) { _drainSince = DateTime.UtcNow; Log.Write("Draining " + mw + " mW on the charger"); return; }
-            if ((DateTime.UtcNow - _drainSince).TotalSeconds < waitSecs) return;
+            // Games drain in bursts (seen: 25-50 s at 35-48 W, then the charger catches up), so count
+            // the total time spent draining within the last DrainWindowSeconds instead of requiring
+            // one continuous stretch. Each sample stands for one timer interval.
+            DateTime now = DateTime.UtcNow;
+            int window = Math.Max(waitSecs, _cfg.GetInt("DrainWindowSeconds", 300));
+            _drainSamples.RemoveAll(delegate(DateTime t) { return (now - t).TotalSeconds > window; });
+            bool draining = mw >= _cfg.GetInt("DrainMinMilliwatts", 3000);
+            int step = Math.Max(1, _gameTimer.Interval / 1000);
+            if (!draining)
+            {
+                if (_lastSampleDraining)
+                    Log.Write("Drain paused; " + _drainSamples.Count * step + " s drained in the last " + window + " s");
+                _lastSampleDraining = false;
+                return;
+            }
+            _drainSamples.Add(now);
+            int total = _drainSamples.Count * step;
+            if (!_lastSampleDraining)
+                Log.Write("Draining " + mw + " mW on the charger (" + total + " s of " + waitSecs + " s in the last " + window + " s)");
+            _lastSampleDraining = true;
+            if (total < waitSecs) return;
 
             if (unknownCharger)
             {
@@ -697,9 +737,15 @@ namespace AwLite
                 Notify("Battery draining on charger", "Limited power: " + string.Join(", ", steps.ToArray()), ToolTipIcon.Info, false);
         }
 
+        void ResetDrainWindow()
+        {
+            _drainSamples.Clear();
+            _lastSampleDraining = false;
+        }
+
         void EndDrainGuard(string why)
         {
-            _drainSince = DateTime.MinValue;
+            ResetDrainWindow();
             _drainClearSince = DateTime.MinValue;
             if (!_drainActive && !CpuBoost.IsLimited) return;
             _drainActive = false;
@@ -1051,6 +1097,7 @@ namespace AwLite
                 if (_powerNotify != null) _powerNotify.Dispose();
                 _sensorTimer.Dispose();
                 _gameTimer.Dispose();
+                _powerSettle.Dispose();
                 if (CpuBoost.IsLimited) CpuBoost.Restore();
                 if (_watcher != null) { try { _watcher.Stop(); } catch { } _watcher.Dispose(); }
                 _hotkeys.Dispose();
