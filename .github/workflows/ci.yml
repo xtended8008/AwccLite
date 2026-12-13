@@ -55,6 +55,7 @@ jobs:
           if ($LASTEXITCODE -ne 2) { throw "awctl (no args) expected exit 2, got $LASTEXITCODE" }
 
           Write-Host "Smoke tests passed."
+          exit 0
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
