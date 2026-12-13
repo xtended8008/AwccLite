@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check C# source hygiene (ASCII string literals)
+        shell: pwsh
+        run: |
+          $bad = @()
+          foreach ($file in Get-ChildItem -Path src -Filter *.cs) {
+            $lines = [System.IO.File]::ReadAllLines($file.FullName, [System.Text.Encoding]::UTF8)
+            for ($i = 0; $i -lt $lines.Length; $i++) {
+              $line = $lines[$i]
+              # Strip // line comments outside string literals (simple check: ignore pure comment lines and trailing // comments)
+              $code = ($line -replace '//.*$', '')
+              if ($code -match '[^\x00-\x7F]') {
+                $bad += "$($file.Name):$($i + 1): $line"
+              }
+            }
+          }
+          if ($bad.Count -gt 0) {
+            Write-Error ("Non-ASCII characters found in C# code (use \uXXXX escapes for csc.exe):`n" + ($bad -join "`n"))
+            exit 1
+          }
+          Write-Host "ASCII check passed."
+
+      - name: Build AwLite.exe and awctl.exe (warnings as errors)
+        shell: pwsh
+        run: .\build.ps1 -WarningsAsErrors
+
+      - name: Smoke test awctl.exe
+        shell: pwsh
+        run: |
+          .\dist\awctl.exe help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "awctl help exited $LASTEXITCODE" }
+
+          .\dist\awctl.exe games
+          if ($LASTEXITCODE -ne 0) { throw "awctl games exited $LASTEXITCODE" }
+
+          .\dist\awctl.exe | Out-Null
+          if ($LASTEXITCODE -ne 2) { throw "awctl (no args) expected exit 2, got $LASTEXITCODE" }
+
+          Write-Host "Smoke tests passed."
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AwccLite-build
+          path: |
+            dist/AwLite.exe
+            dist/awctl.exe
+          if-no-files-found: error

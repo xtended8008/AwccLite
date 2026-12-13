@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to create (e.g. v0.1.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve tag
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag }}".Trim()
+          } else {
+            $tag = "${{ github.ref_name }}"
+          }
+          if (-not $tag) { throw "No release tag resolved" }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Build AwLite.exe and awctl.exe (warnings as errors)
+        shell: pwsh
+        run: .\build.ps1 -WarningsAsErrors
+
+      - name: Smoke test awctl.exe
+        shell: pwsh
+        run: |
+          .\dist\awctl.exe help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "awctl help exited $LASTEXITCODE" }
+          .\dist\awctl.exe games | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "awctl games exited $LASTEXITCODE" }
+
+      - name: Package release archive and SHA-256 checksums
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $stage = "dist\stage"
+          $zip = "dist\AwccLite-$tag-win-x64.zip"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item dist\AwLite.exe, dist\awctl.exe, README.md, LICENSE -Destination $stage
+          Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
+
+          $assets = @($zip, 'dist\AwLite.exe', 'dist\awctl.exe')
+          $lines = foreach ($a in $assets) {
+            $h = (Get-FileHash -Algorithm SHA256 $a).Hash.ToLowerInvariant()
+            "$h  $(Split-Path -Leaf $a)"
+          }
+          Set-Content -Path 'dist\SHA256SUMS.txt' -Value $lines -Encoding ascii
+          Get-Content 'dist\SHA256SUMS.txt'
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $zip = "dist\AwccLite-$tag-win-x64.zip"
+          gh release create $tag `
+            $zip `
+            dist\AwLite.exe `
+            dist\awctl.exe `
+            dist\SHA256SUMS.txt `
+            --title "AwccLite $tag" `
+            --generate-notes
